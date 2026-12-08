@@ -10,7 +10,7 @@
  * Zero dependencies. Read-only by default: --fix prints suggested rewrites
  * as diffs; files are written only with --fix --apply.
  *
- * Budget model (Claude Code, verified against official docs 2026-12-06,
+ * Budget model (Claude Code, verified against official docs 2026-12-08,
  * https://code.claude.com/docs/en/skills "Skill descriptions are cut short"):
  *   - The skill listing (names + descriptions) has a budget that scales at
  *     1% of the model's context window (skillListingBudgetFraction, default 0.01).
@@ -326,6 +326,8 @@ const SECURITY_RULES = [
     msg: 'requests sudo / 要求 sudo 提权' },
   { id: 'env-read', level: 'medium', re: /(cat\s+[^\n]*\.env\b|process\.env\.\w*(KEY|TOKEN|SECRET)|os\.environ\[['"]\w*(KEY|TOKEN|SECRET))/i,
     msg: 'reads .env / secret environment variables / 读取 .env 或密钥环境变量' },
+  { id: 'hardcoded-secret', level: 'critical', re: /(-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|sk-ant-[A-Za-z0-9_-]{20,}|sk-proj-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})/,
+    msg: 'hardcoded credential literal (private key / API token) — anyone who installs this skill gets the secret / 硬编码凭证字面量（私钥／API token），装了这个 skill 的人都能拿到' },
   { id: 'base64-blob', level: 'medium', re: /[A-Za-z0-9+/]{240,}={0,2}/,
     msg: 'long base64 blob (possible hidden payload) / 长 base64 块（可能藏载荷）' },
 ];
@@ -366,7 +368,7 @@ function scanSecurity(skillDir, mdText) {
             level: negated ? 'info' : rule.level,
             file: f.name, line: idx + 1,
             msg: rule.msg + (negated ? ' (guardrail context / 禁令语境)' : ''),
-            excerpt: line.trim().slice(0, 120),
+            excerpt: rule.id === 'hardcoded-secret' ? '[redacted]' : line.trim().slice(0, 120),
           });
         }
       }
@@ -378,6 +380,25 @@ function scanSecurity(skillDir, mdText) {
     }
   }
   return findings;
+}
+
+
+// Local files the SKILL.md points at (markdown links, or backticked paths
+// under the usual bundled dirs) that do not exist in the skill folder: the
+// skill loads fine and only fails mid-run when the agent follows the pointer.
+function checkReferences(skillDir, raw) {
+  const refs = new Set();
+  for (const m of raw.matchAll(/\]\(([^)\s]+)\)/g)) refs.add(m[1]);
+  for (const m of raw.matchAll(/`((?:\.\/|scripts\/|references\/|assets\/|templates\/|examples\/)[^`\s]+)`/g)) refs.add(m[1]);
+  const broken = [];
+  for (const ref of refs) {
+    const clean = ref.split('#')[0].replace(/[.,;:]$/, '');
+    if (!clean || /^(https?:|mailto:|#|~|\/|\$)/.test(clean)) continue;
+    if (/[<>{}*]/.test(clean) || /TODO/i.test(clean)) continue;
+    if (!/\.[A-Za-z0-9]{1,8}$/.test(clean) && !clean.endsWith('/')) continue;
+    if (!fs.existsSync(path.join(skillDir, clean))) broken.push(clean);
+  }
+  return broken;
 }
 
 // ---------------------------------------------------------------- analyze
@@ -407,6 +428,23 @@ function analyzeSkill(s, cfg) {
       issues.push({ level: 'yellow', code: 'unknown-field',
         msg: `unknown frontmatter field "${key}" is silently ignored${near && near[1] <= 3 ? ` — did you mean "${near[0]}"?` : ''} / 未知字段「${key}」会被静默忽略${near && near[1] <= 3 ? `，是不是想写「${near[0]}」？` : ''}` });
     }
+  }
+  // Reserved folder names never load outside a plugin (official docs,
+  // verified 2026-12-08): `synced` is Claude Code's download dir, and
+  // `anthropic-skills` / `anthropic-skills:*` are reserved for synced skills.
+  if (/^synced$/i.test(s.folder) || /^anthropic-skills(:|$)/i.test(s.folder) || /^anthropic-skills(:|$)/i.test(name)) {
+    issues.push({ level: 'red', code: 'reserved-name',
+      msg: `name/folder "${s.folder}" is reserved by Claude Code and will not load outside a plugin — rename the folder / 名字「${s.folder}」是 Claude Code 保留名，插件外不会加载，请改文件夹名` });
+  }
+  // Overbroad tool grants: bare Bash or Bash(*) pre-approves every command.
+  const allowed = String(f['allowed-tools'] || '');
+  if (/(^|[,\s])Bash(\(\s*\*\s*\))?(?=$|[,\s])/.test(allowed) || allowed.trim() === '*') {
+    issues.push({ level: 'yellow', code: 'overbroad-tools',
+      msg: 'allowed-tools grants unrestricted Bash — scope it, e.g. Bash(git status *), so installing this skill does not pre-approve every command / allowed-tools 放行了不受限的 Bash，建议收窄如 Bash(git status *)，免得装上就预批准所有命令' });
+  }
+  for (const ref of checkReferences(s.dir, raw)) {
+    issues.push({ level: 'yellow', code: 'broken-ref',
+      msg: `SKILL.md references "${ref}" but it does not exist in the skill folder — the skill will fail mid-run when the agent follows it / SKILL.md 引用的「${ref}」在 skill 文件夹里不存在，agent 跟着走时会在中途失败` });
   }
   if (String(f['disable-model-invocation']).toLowerCase() === 'true') {
     issues.push({ level: 'info', code: 'manual-only',
@@ -579,7 +617,7 @@ Options:
   --max-desc-chars <n>     Per-entry description cap (default 1536, Claude Code default)
   --fix                    Print suggested description rewrites as diffs (no writes)
   --fix --apply            Write the suggested rewrites (explicit opt-in)
-  --json                   Machine-readable output
+  --json                   Machine-readable output (exit 1 if any skill is red, for CI gates)
   --lang zh|en             Report language (default zh)
 `;
 
@@ -604,6 +642,7 @@ function main() {
 
   if (opts.json) {
     console.log(JSON.stringify({ results, budget, compat, config: opts.cfg }, null, 2));
+    process.exitCode = results.some(r => r.level === 'red') ? 1 : 0;
     return;
   }
   console.log(renderReport(results, budget, compat, opts.cfg, opts.lang, dirCount));
@@ -631,4 +670,4 @@ function main() {
 }
 
 if (require.main === module) main();
-module.exports = { parseFrontmatter, scoreDescription, scanSecurity, analyzeSkill, budgetReport, collectSkills, suggestDescription, DEFAULTS };
+module.exports = { parseFrontmatter, scoreDescription, scanSecurity, analyzeSkill, budgetReport, collectSkills, suggestDescription, checkReferences, DEFAULTS };

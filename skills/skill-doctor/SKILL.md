@@ -28,7 +28,7 @@ node skill-doctor.js ~/.claude/skills ./my-skill
 
 # Bigger context window, English report, machine-readable output
 node skill-doctor.js --context 1000000 --lang en
-node skill-doctor.js --json
+node skill-doctor.js --json   # exits 1 if any skill is red (CI gate)
 ```
 
 ## What it checks
@@ -39,7 +39,10 @@ node skill-doctor.js --json
    keyword coverage, vague wording, first-person phrasing.
 2. **Silent format failures**: frontmatter not on line 1, unclosed block,
    unquoted `: ` breaking YAML, unknown/typo'd field names (silently
-   ignored by Claude Code), name/folder mismatch.
+   ignored by Claude Code), name/folder mismatch, reserved folder names
+   (`synced`, `anthropic-skills`) that never load outside a plugin, and
+   local files referenced from the body (`references/…`, `scripts/…`,
+   markdown links) that do not exist in the skill folder.
 3. **Listing budget**: simulates the Claude Code skill-listing budget —
    1% of the context window by default, per-entry `description` +
    `when_to_use` truncated at 1,536 characters, descriptions dropped
@@ -48,7 +51,9 @@ node skill-doctor.js --json
    contributors, and eviction candidates. Parameters are configurable
    (`--context`, `--budget-fraction`, `--max-desc-chars`).
 4. **Security red flags** in `SKILL.md` and bundled scripts:
-   pipe-to-shell downloads, credential-store reads, secret exfiltration,
+   pipe-to-shell downloads, credential-store reads, hardcoded credential
+   literals (private keys, API tokens — excerpts are redacted), unrestricted
+   `allowed-tools: Bash` grants, secret exfiltration,
    webhook collection endpoints, base64 decode-and-execute, split
    download-then-execute, hide-from-user instructions, prompt
    injection phrasing, destructive deletes. Guardrail phrasing

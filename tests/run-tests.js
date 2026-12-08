@@ -116,4 +116,61 @@ check('CLI --fix prints diff without writing', () => {
   assert.strictEqual(fs.readFileSync(target, 'utf8'), before);
 });
 
+
+// --- 2026-12-08 additions: broken refs, overbroad tools, reserved names,
+// --- hardcoded secrets, --json exit code. Temp skills, no new fixtures.
+const fs2 = require('fs');
+const os = require('os');
+function tempSkill(folder, body) {
+  const root = fs2.mkdtempSync(path.join(os.tmpdir(), 'sd-test-'));
+  const dir = path.join(root, folder);
+  fs2.mkdirSync(dir, { recursive: true });
+  fs2.writeFileSync(path.join(dir, 'SKILL.md'), body);
+  return { dir, mdPath: path.join(dir, 'SKILL.md'), folder, tools: new Set(['custom']) };
+}
+const GOOD_DESC = 'description: "Does a thing. Use when the user says \u0027do it\u0027 or asks for the thing. \u5f53\u7528\u6237\u8bf4\u300c\u505a\u5427\u300d\u65f6\u4f7f\u7528\u3002Do not use for other things."';
+
+check('broken local reference flagged, existing + URL refs ignored', () => {
+  const sk = tempSkill('ref-skill', `---\nname: ref-skill\n${GOOD_DESC}\n---\n\nSee [guide](references/missing.md) and \`scripts/run.py\`, docs at [site](https://example.invalid/x.md).\n`);
+  fs2.mkdirSync(path.join(sk.dir, 'scripts'));
+  fs2.writeFileSync(path.join(sk.dir, 'scripts', 'run.py'), 'print(1)\n');
+  const r = doctor.analyzeSkill(sk, doctor.DEFAULTS);
+  const broken = r.issues.filter(i => i.code === 'broken-ref');
+  assert.strictEqual(broken.length, 1, JSON.stringify(broken));
+  assert.ok(broken[0].msg.includes('references/missing.md'));
+});
+
+check('overbroad allowed-tools flagged, scoped Bash is not', () => {
+  const wide = doctor.analyzeSkill(tempSkill('wide-skill',
+    `---\nname: wide-skill\n${GOOD_DESC}\nallowed-tools: Read, Bash\n---\n\nBody.\n`), doctor.DEFAULTS);
+  assert.ok(wide.issues.some(i => i.code === 'overbroad-tools'));
+  const scoped = doctor.analyzeSkill(tempSkill('scoped-skill',
+    `---\nname: scoped-skill\n${GOOD_DESC}\nallowed-tools: Read, Bash(git status *)\n---\n\nBody.\n`), doctor.DEFAULTS);
+  assert.ok(!scoped.issues.some(i => i.code === 'overbroad-tools'));
+});
+
+check('reserved folder name flagged red', () => {
+  const r = doctor.analyzeSkill(tempSkill('synced',
+    `---\nname: synced\n${GOOD_DESC}\n---\n\nBody.\n`), doctor.DEFAULTS);
+  assert.ok(r.issues.some(i => i.code === 'reserved-name' && i.level === 'red'));
+  assert.strictEqual(r.level, 'red');
+});
+
+check('hardcoded secret flagged critical with redacted excerpt', () => {
+  const fake = 'AKIA' + 'ZZZZZZZZZZZZZZZZ';
+  const findings = doctor.scanSecurity(FIX, `key = "${fake}"`);
+  const hit = findings.find(f => f.rule === 'hardcoded-secret');
+  assert.ok(hit && hit.level === 'critical');
+  assert.strictEqual(hit.excerpt, '[redacted]');
+});
+
+check('CLI --json exits 1 when a red skill is present', () => {
+  let code = 0, out = '';
+  try {
+    out = execFileSync('node', [path.join(__dirname, '..', 'skill-doctor.js'), FIX, '--json'], { encoding: 'utf8' });
+  } catch (e) { code = e.status; out = e.stdout || ''; }
+  assert.strictEqual(code, 1);
+  assert.ok(JSON.parse(out).results.length === 6);
+});
+
 console.log(`\n${passed} checks passed`);

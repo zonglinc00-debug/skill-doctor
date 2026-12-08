@@ -11,12 +11,15 @@ Skill 的失败大多是静默的：`description` 写得没有触发场景，模
    （Use when…／当…时）、有没有带引号的用户原话、有没有否定边界
    （Do not use for…／不要用于…）、长度、中英触发词覆盖、空泛措辞。
    顺带抓静默格式失效：frontmatter 不在第一行、未加引号的「: 」弄坏 YAML、
-   字段名拼错被静默忽略、name 与文件夹不一致。
+   字段名拼错被静默忽略、name 与文件夹不一致、保留名文件夹
+   （`synced`／`anthropic-skills`，插件外不加载）、正文引用了不存在的
+   本地文件（`references/…`、`scripts/…`、Markdown 链接）。
 2. **预算审计** — 按 Claude Code 官方模型模拟技能列表预算：默认占上下文窗口
    1%，单条 `description`+`when_to_use` 在 1,536 字符处截断，溢出时从最少
    使用的 skill 开始丢 description（[官方文档](https://code.claude.com/docs/en/skills)，
-   2026-12-06 核实）。报告给出占用率、谁在吃预算、谁可能被驱逐。
+   2026-12-08 核实）。报告给出占用率、谁在吃预算、谁可能被驱逐。
 3. **安全红旗** — 扫描 `SKILL.md` 和附带脚本：下载管道进 shell、读 SSH/云凭证、
+   硬编码私钥/API token（报告里脱敏）、不受限的 `allowed-tools: Bash`、
    把密钥外发、webhook 收集端点、base64 解码执行、拆分下载执行、
    「不要告诉用户」类指令、提示注入话术、破坏性删除。禁令语境
    （「禁止运行…」）自动降级，不误报安全规则本身。
@@ -40,7 +43,7 @@ node skill-doctor.js ~/.claude/skills ./my-skill
 
 # 大上下文窗口、英文报告、JSON 输出
 node skill-doctor.js --context 1000000 --lang en
-node skill-doctor.js --json
+node skill-doctor.js --json   # 有红灯 skill 时退出码为 1，可做 CI 门禁
 ```
 
 报告长这样（节选自测试夹具）：
@@ -92,7 +95,7 @@ cp -r skills/skill-doctor ~/.agents/skills/   # Codex
 
 ## 参数说明
 
-预算参数来自 Claude Code 官方文档（2026-12-04 更新版，2026-12-06 核实）：
+预算参数来自 Claude Code 官方文档（2026-12-04 更新版，2026-12-08 核实）：
 `skillListingBudgetFraction` 默认 0.01，`skillListingMaxDescChars` 默认 1536。
 token 估算是近似值（拉丁字符约 4 字符/token，CJK 约 1 字符/token），
 所有参数可调：`--context`、`--budget-fraction`、`--max-desc-chars`。
@@ -103,7 +106,7 @@ token 估算是近似值（拉丁字符约 4 字符/token，CJK 约 1 字符/tok
 ```
 skill-doctor.js              # 扫描器（单文件，零依赖）
 skills/skill-doctor/SKILL.md # 给 agent 用的 skill 本体
-tests/run-tests.js           # 15 项断言测试
+tests/run-tests.js           # 20 项断言测试
 tests/fixtures/              # 好/差/坏格式/恶意模式/纯中文/超长 6 个样本 skill
 ```
 

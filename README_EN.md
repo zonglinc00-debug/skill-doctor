@@ -14,15 +14,19 @@ four classes of problems on one page:
    ("Do not use for…"), length, Chinese/English keyword coverage, vague
    wording. Also catches silent format failures: frontmatter not on line 1,
    unquoted `: ` breaking YAML, typo'd field names silently ignored,
-   name/folder mismatch.
+   name/folder mismatch, reserved folder names (`synced`,
+   `anthropic-skills`) that never load outside a plugin, and local files
+   referenced from the body that do not exist in the skill folder.
 2. **Budget audit** — simulates the Claude Code listing budget: 1% of the
    context window by default, per-entry `description` + `when_to_use`
    truncated at 1,536 characters, descriptions dropped least-invoked-first
    on overflow ([official docs](https://code.claude.com/docs/en/skills),
-   verified 2026-12-06). Reports usage, biggest contributors, and
+   verified 2026-12-08). Reports usage, biggest contributors, and
    eviction candidates.
 3. **Security red flags** — scans `SKILL.md` and bundled scripts:
-   pipe-to-shell downloads, credential-store reads, secret exfiltration,
+   pipe-to-shell downloads, credential-store reads, hardcoded credential
+   literals (private keys, API tokens — excerpts redacted), unrestricted
+   `allowed-tools: Bash` grants, secret exfiltration,
    webhook collection endpoints, base64 decode-and-execute, split
    download-then-execute, "don't tell the user" instructions, prompt
    injection phrasing, destructive deletes. Guardrail phrasing
@@ -47,7 +51,7 @@ node skill-doctor.js
 node skill-doctor.js ~/.claude/skills ./my-skill
 
 node skill-doctor.js --context 1000000 --lang en
-node skill-doctor.js --json
+node skill-doctor.js --json   # exits 1 if any skill is red (CI gate)
 ```
 
 ## Fix mode
@@ -89,7 +93,7 @@ root; bring it along or remember the repo path.
 ## Parameters
 
 Budget defaults come from the official Claude Code docs (updated
-2026-12-04, verified 2026-12-06): `skillListingBudgetFraction` 0.01,
+2026-12-04, verified 2026-12-08): `skillListingBudgetFraction` 0.01,
 `skillListingMaxDescChars` 1536. Token estimation is approximate
 (Latin ~4 chars/token, CJK ~1 char/token); everything is configurable via
 `--context`, `--budget-fraction`, `--max-desc-chars`. Eviction simulation
@@ -101,7 +105,7 @@ least-invoked-first.
 ```
 skill-doctor.js              # scanner (single file, zero deps)
 skills/skill-doctor/SKILL.md # the agent skill itself
-tests/run-tests.js           # 15 assertion checks
+tests/run-tests.js           # 20 assertion checks
 tests/fixtures/              # good/vague/broken/malicious/CN-only/oversized samples
 ```
 
